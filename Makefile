@@ -1,9 +1,10 @@
 BINARY := oneshot
 PKG := ./cmd/oneshot
 DIST := dist
-GOFLAGS := -trimpath -ldflags "-s -w"
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+GOFLAGS := -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
 
-.PHONY: all build run test vet fmt tidy clean linux linux-arm openwrt
+.PHONY: all build run test vet fmt tidy clean linux linux-arm openwrt release
 
 all: build
 
@@ -39,6 +40,10 @@ linux-arm: $(DIST)
 # Run the binary with --openwrt for the minimal wpa_supplicant config.
 openwrt: $(DIST)
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GOFLAGS) -o $(DIST)/$(BINARY)-openwrt-arm64 $(PKG)
+
+release: linux linux-arm
+	(cd $(DIST) && sha256sum $(BINARY)-linux-amd64 $(BINARY)-linux-arm64 > checksums.txt)
+	@ls -la $(DIST)
 
 clean:
 	rm -rf $(DIST) reports/
