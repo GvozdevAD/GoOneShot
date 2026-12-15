@@ -9,6 +9,17 @@ Builds into a single static binary with a modern CLI (colors, table, attempt jou
 - `iw`
 - run as `root`
 
+## Install (Linux amd64 / arm64)
+Downloads the latest GitHub Release binary, installs deps (`wpasupplicant`, `iw`, `wget`, tries `pixiewps`), and creates a `gooneshot` symlink in `/usr/local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GvozdevAD/GoOneShot/main/install.sh | sudo bash
+# pin a version:
+# curl -fsSL …/install.sh | sudo bash -s -- 0.1.0
+```
+
+Then: `sudo gooneshot -i wlan0 -A -l -w`
+
 ## Build
 ```bash
 make build        # native → dist/oneshot
