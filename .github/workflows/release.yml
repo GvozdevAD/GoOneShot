@@ -31,11 +31,18 @@ jobs:
           for pair in linux/amd64 linux/arm64; do
             GOOS="${pair%/*}"
             GOARCH="${pair#*/}"
-            CGO_ENABLED=0 go build -trimpath -ldflags "${LDFLAGS}" \
+            # GOOS/GOARCH must be on the same command line (or exported);
+            # otherwise go build uses the runner arch for every artifact.
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath \
+              -ldflags "${LDFLAGS}" \
               -o "dist/oneshot-${GOOS}-${GOARCH}" ./cmd/oneshot
+            file "dist/oneshot-${GOOS}-${GOARCH}"
           done
           (cd dist && sha256sum oneshot-* > checksums.txt)
           ls -la dist
+          # Sanity: arm64 artifact must not be x86-64
+          file dist/oneshot-linux-arm64 | grep -qi 'aarch64\|ARM aarch64\|arm64' \
+            || { echo "oneshot-linux-arm64 is not ARM64"; file dist/oneshot-linux-*; exit 1; }
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
