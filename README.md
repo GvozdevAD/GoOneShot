@@ -1,6 +1,6 @@
 # GoOneShot
 
-A Go port of [OneShot](../OneShot/oneshot.py) (WPS Pixie Dust / online bruteforce).
+A Go port of [OneShot](https://github.com/Intek13x/OneShot) (WPS Pixie Dust / online bruteforce).
 Builds into a single static binary with a modern CLI (colors, table, attempt journal, auto mode).
 
 ## Runtime dependencies (Linux only)
