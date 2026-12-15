@@ -17,6 +17,9 @@ import (
 	"GoOneShot/internal/ui"
 )
 
+// version is set at link time: -ldflags "-X main.version=0.1.1"
+var version = "dev"
+
 func die(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
 	os.Exit(1)
@@ -63,6 +66,8 @@ type options struct {
 	openwrt     bool
 	verbose     bool
 	noColor     bool
+	watch       float64
+	stableList  bool
 }
 
 func parseFlags() *options {
@@ -102,8 +107,13 @@ func parseFlags() *options {
 	fs.BoolVar(&o.verbose, "v", false, "Verbose output")
 	fs.BoolVar(&o.verbose, "verbose", false, "Verbose output")
 	fs.BoolVar(&o.noColor, "no-color", false, "Disable colored/glyph output")
+	fs.Float64Var(&o.watch, "watch", 0, "Auto-refresh network list every N seconds (0=off)")
+	fs.BoolVar(&o.stableList, "stable-list", false, "Keep network order stable; append newcomers at the bottom")
 
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, "OneShotPin %s (Go port) — WPS Pixie Dust / bruteforce\n\n", version)
+		fmt.Fprint(os.Stderr, usageText)
+	}
 	fs.Parse(os.Args[1:])
 	if o.noColor {
 		ui.SetRich(false)
@@ -115,9 +125,8 @@ func parseFlags() *options {
 	return o
 }
 
-const usageText = `OneShotPin 0.0.2 (Go port) — WPS Pixie Dust / bruteforce
-
-Usage: oneshot -i <wlan0> [arguments]
+const usageText = `Usage: oneshot -i <wlan0> [arguments]
+       oneshot version
 
 Required:
     -i, --interface=<wlan0>  Name of the interface to use
@@ -143,11 +152,21 @@ Advanced:
     --openwrt                OpenWrt mode: minimal wpa_supplicant config (no update_config, group=0)
     -v, --verbose            Verbose output
     --no-color               Disable colored/glyph output
+    --watch=<sec>            Auto-refresh network list every N seconds (e.g. 5)
+    --stable-list            Keep list order; append new networks at the bottom
 `
 
 const wmtWifiPath = "/dev/wmtWifi"
 
 func main() {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "version", "--version", "-V":
+			fmt.Println(version)
+			return
+		}
+	}
+
 	args := parseFlags()
 
 	if os.Geteuid() != 0 {
@@ -168,12 +187,18 @@ func main() {
 		die(fmt.Sprintf("Unable to up interface \"%s\"", args.iface))
 	}
 
-	// Handle Ctrl-C by setting the interrupt flag.
+	// Handle Ctrl-C: first press sets the interrupt flag (abort current
+	// attempt / leave the select prompt); second press forces an immediate exit.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT)
 	go func() {
 		for range sigCh {
+			if attack.Interrupted() {
+				fmt.Println("\nAborting…")
+				os.Exit(130)
+			}
 			attack.SetInterrupted(true)
+			fmt.Println() // break mid-prompt line so the next message is clean
 		}
 	}()
 
@@ -195,11 +220,25 @@ func main() {
 				// otherwise the two race over nl80211 ("Device or resource
 				// busy"). wpa_supplicant is started below, only once a target
 				// is chosen.
-				sc := scanner.New(args.iface, loadVulnList(args.vulnList), args.reverseScan)
+				watchEvery := time.Duration(0)
+				if args.watch > 0 {
+					watchEvery = time.Duration(args.watch * float64(time.Second))
+				}
+				sc := scanner.New(args.iface, loadVulnList(args.vulnList), scanner.Config{
+					ReverseScan: args.reverseScan,
+					WatchEvery:  watchEvery,
+					StableList:  args.stableList,
+					Interrupted: attack.Interrupted,
+				})
 				if !args.loop {
 					ui.Stepf("BSSID not specified (--bssid) — scanning for available networks")
 				}
-				bssid = sc.PromptNetwork()
+				var quit bool
+				bssid, quit = sc.PromptNetwork()
+				if quit {
+					ui.Infof("Exiting…")
+					break
+				}
 			}
 
 			if bssid != "" {
@@ -229,10 +268,8 @@ func main() {
 			break
 		}
 		if attack.Interrupted() {
-			if strings.ToLower(ui.Readln("\n"+ui.Prompt(ui.Ask, "Exit the script (otherwise continue to AP scan)? [N/y] "))) == "y" {
-				fmt.Println("Aborting…")
-				break
-			}
+			ui.Infof("Interrupted — exiting…")
+			break
 		}
 		bssid = ""
 	}
