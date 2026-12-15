@@ -24,7 +24,7 @@ fmt:
 tidy:
 	go mod tidy
 
-# Статические бинарники под Linux
+# Static Linux binaries
 linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GOFLAGS) -o $(BINARY)-linux-amd64 $(PKG)
 
