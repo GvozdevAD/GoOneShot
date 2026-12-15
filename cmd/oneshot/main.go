@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	assets "GoOneShot/embed"
 	"GoOneShot/internal/attack"
@@ -50,6 +51,7 @@ type options struct {
 	pixieForce  bool
 	showPixie   bool
 	bruteforce  bool
+	auto        bool
 	pbc         bool
 	delay       float64
 	write       bool
@@ -58,7 +60,9 @@ type options struct {
 	loop        bool
 	reverseScan bool
 	mtkWifi     bool
+	openwrt     bool
 	verbose     bool
+	noColor     bool
 }
 
 func parseFlags() *options {
@@ -79,6 +83,8 @@ func parseFlags() *options {
 	fs.BoolVar(&o.showPixie, "show-pixie-cmd", false, "Always print Pixiewps command")
 	fs.BoolVar(&o.bruteforce, "B", false, "Run online bruteforce attack")
 	fs.BoolVar(&o.bruteforce, "bruteforce", false, "Run online bruteforce attack")
+	fs.BoolVar(&o.auto, "A", false, "Auto mode: Pixie Dust, then likely/default PINs")
+	fs.BoolVar(&o.auto, "auto", false, "Auto mode: Pixie Dust, then likely/default PINs")
 	fs.BoolVar(&o.pbc, "pbc", false, "Run WPS push button connection")
 	fs.BoolVar(&o.pbc, "push-button-connect", false, "Run WPS push button connection")
 	fs.Float64Var(&o.delay, "d", 0, "Set the delay between pin attempts")
@@ -92,14 +98,19 @@ func parseFlags() *options {
 	fs.BoolVar(&o.reverseScan, "r", false, "Reverse order of networks in the list")
 	fs.BoolVar(&o.reverseScan, "reverse-scan", false, "Reverse order of networks in the list")
 	fs.BoolVar(&o.mtkWifi, "mtk-wifi", false, "Activate MediaTek Wi-Fi interface driver on startup")
+	fs.BoolVar(&o.openwrt, "openwrt", false, "OpenWrt mode: minimal wpa_supplicant config (no update_config, group=0)")
 	fs.BoolVar(&o.verbose, "v", false, "Verbose output")
 	fs.BoolVar(&o.verbose, "verbose", false, "Verbose output")
+	fs.BoolVar(&o.noColor, "no-color", false, "Disable colored/glyph output")
 
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usageText) }
 	fs.Parse(os.Args[1:])
+	if o.noColor {
+		ui.SetRich(false)
+	}
 	if o.iface == "" {
 		fs.Usage()
-		die("\n[!] Argument -i/--interface is required")
+		die("\n" + ui.Tag(ui.Warn) + " Argument -i/--interface is required")
 	}
 	return o
 }
@@ -115,6 +126,7 @@ Optional:
     -b, --bssid=<mac>        BSSID of the target AP
     -p, --pin=<wps pin>      Use the specified pin (arbitrary string or 4/8 digit pin)
     -K, --pixie-dust         Run Pixie Dust attack
+    -A, --auto               Auto mode: Pixie Dust, then likely/default PINs
     -B, --bruteforce         Run online bruteforce attack
     --pbc                    Run WPS push button connection
 
@@ -128,7 +140,9 @@ Advanced:
     -l, --loop               Run in a loop
     -r, --reverse-scan       Reverse order of networks in the list
     --mtk-wifi               Activate MediaTek Wi-Fi interface driver on start/stop
+    --openwrt                OpenWrt mode: minimal wpa_supplicant config (no update_config, group=0)
     -v, --verbose            Verbose output
+    --no-color               Disable colored/glyph output
 `
 
 const wmtWifiPath = "/dev/wmtWifi"
@@ -167,44 +181,55 @@ func main() {
 	for {
 		attack.SetInterrupted(false)
 
-		companion, err := attack.New(args.iface, args.write, args.verbose, bssid)
-		if err != nil {
-			die(err.Error())
-		}
-
 		if args.pbc {
+			companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid)
+			if err != nil {
+				die(err.Error())
+			}
+			ui.Rule()
 			companion.SingleConnection("", "", false, true, false, false, false)
+			companion.Cleanup()
 		} else {
 			if bssid == "" {
+				// Scan with `iw` while no wpa_supplicant holds the interface,
+				// otherwise the two race over nl80211 ("Device or resource
+				// busy"). wpa_supplicant is started below, only once a target
+				// is chosen.
 				sc := scanner.New(args.iface, loadVulnList(args.vulnList), args.reverseScan)
 				if !args.loop {
-					fmt.Println("[*] BSSID not specified (--bssid) — scanning for available networks")
+					ui.Stepf("BSSID not specified (--bssid) — scanning for available networks")
 				}
 				bssid = sc.PromptNetwork()
 			}
 
 			if bssid != "" {
-				companion.Cleanup()
-				companion, err = attack.New(args.iface, args.write, args.verbose, bssid)
+				companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid)
 				if err != nil {
 					die(err.Error())
 				}
+				ui.Rule()
 				if args.bruteforce {
 					companion.SmartBruteforce(bssid, args.pin, args.delay)
+				} else if args.auto {
+					companion.AutoPwn(bssid, args.showPixie, args.pixieForce)
 				} else {
 					companion.SingleConnection(bssid, args.pin, args.pixieDust, false,
 						args.showPixie, args.pixieForce, false)
 				}
+				companion.Cleanup()
+			} else if args.loop {
+				// No networks found — usually the radio is briefly busy right
+				// after a previous attempt. Pause before rescanning instead of
+				// spinning and spamming errors.
+				time.Sleep(2 * time.Second)
 			}
 		}
-
-		companion.Cleanup()
 
 		if !args.loop {
 			break
 		}
 		if attack.Interrupted() {
-			if strings.ToLower(ui.Readln("\n[?] Exit the script (otherwise continue to AP scan)? [N/y] ")) == "y" {
+			if strings.ToLower(ui.Readln("\n"+ui.Prompt(ui.Ask, "Exit the script (otherwise continue to AP scan)? [N/y] "))) == "y" {
 				fmt.Println("Aborting…")
 				break
 			}
