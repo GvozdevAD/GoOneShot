@@ -20,7 +20,10 @@ make test
 ```
 
 `vulnwsc.txt` is embedded via `//go:embed` — the binary is self-contained.
-Version is baked in via `-X main.version=…` (`oneshot version`).
+
+Version lives in `VERSION` and is baked in at build time
+(`-X GoOneShot/internal/version.Version=…`). The scan UI shows `goose <ver>`
+above the table; `oneshot version` prints the same.
 
 ## CI / Releases
 - Push / PR to `main` or `develop` → `go vet`, `go test`, build smoke.

@@ -14,6 +14,7 @@ import (
 
 	"GoOneShot/internal/report"
 	"GoOneShot/internal/ui"
+	"GoOneShot/internal/version"
 )
 
 // weakSignalDbm is the level at or below which WPS is unlikely to complete, so
@@ -276,6 +277,9 @@ func (n *Network) essidOrHidden() string {
 
 // printNetworks prints a table of discovered networks.
 func (s *Scanner) printNetworks(networks []*Network) {
+	fmt.Printf("%s %s\n",
+		ui.Colored(version.Name, "cyan"),
+		ui.Colored(version.Version, "dim"))
 	if len(s.vulnList) > 0 {
 		fmt.Printf("Network marks: %s | %s | %s\n",
 			ui.Colored("Possibly vulnerable", "green"),

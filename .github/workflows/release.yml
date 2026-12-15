@@ -27,7 +27,7 @@ jobs:
         run: |
           mkdir -p dist
           VERSION="${GITHUB_REF_NAME}"
-          LDFLAGS="-s -w -X main.version=${VERSION}"
+          LDFLAGS="-s -w -X GoOneShot/internal/version.Version=${VERSION}"
           for pair in linux/amd64 linux/arm64; do
             GOOS="${pair%/*}"
             GOARCH="${pair#*/}"

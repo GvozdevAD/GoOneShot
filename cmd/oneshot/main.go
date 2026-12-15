@@ -15,10 +15,8 @@ import (
 	"GoOneShot/internal/attack"
 	"GoOneShot/internal/scanner"
 	"GoOneShot/internal/ui"
+	"GoOneShot/internal/version"
 )
-
-// version is set at link time: -ldflags "-X main.version=0.1.1"
-var version = "dev"
 
 func die(msg string) {
 	fmt.Fprintln(os.Stderr, msg)
@@ -111,7 +109,7 @@ func parseFlags() *options {
 	fs.BoolVar(&o.stableList, "stable-list", false, "Keep network order stable; append newcomers at the bottom")
 
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "OneShotPin %s (Go port) — WPS Pixie Dust / bruteforce\n\n", version)
+		fmt.Fprintf(os.Stderr, "%s %s — WPS Pixie Dust / bruteforce\n\n", version.Name, version.Version)
 		fmt.Fprint(os.Stderr, usageText)
 	}
 	fs.Parse(os.Args[1:])
@@ -162,7 +160,7 @@ func main() {
 	if len(os.Args) >= 2 {
 		switch os.Args[1] {
 		case "version", "--version", "-V":
-			fmt.Println(version)
+			fmt.Println(version.Line())
 			return
 		}
 	}
