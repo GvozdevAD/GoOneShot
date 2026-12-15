@@ -34,6 +34,8 @@ const (
 	EvSignalSelf
 	EvSelectedBSS
 	EvSignalOther
+	EvWPSTimeout
+	EvWPSLocked
 )
 
 // Event is a recognized event with extracted fields.
@@ -59,6 +61,10 @@ func Parse(line, iface, selfBSSID, targetBSSID string, pbcMode bool) Event {
 		}
 	case strings.Contains(line, "WPS-FAIL"):
 		return Event{Type: EvWPSFail}
+	case strings.Contains(line, "WPS-TIMEOUT"):
+		return Event{Type: EvWPSTimeout}
+	case strings.Contains(line, "ap_setup_locked=1"):
+		return Event{Type: EvWPSLocked}
 	case strings.Contains(line, "Trying to authenticate with"):
 		e := Event{Type: EvAuthenticating}
 		if strings.Contains(line, "SSID") {
@@ -99,6 +105,8 @@ func Parse(line, iface, selfBSSID, targetBSSID string, pbcMode bool) Event {
 
 func parseWPS(line string) Event {
 	switch {
+	case strings.Contains(strings.ToLower(line), "setup locked"):
+		return Event{Type: EvWPSLocked}
 	case strings.Contains(line, "Building Message M"):
 		s := strings.Split(line, "Building Message M")[1]
 		n, _ := strconv.Atoi(strings.ReplaceAll(s, "D", ""))
