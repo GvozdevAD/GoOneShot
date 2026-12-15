@@ -1,9 +1,9 @@
 # GoOneShot
 
 A Go port of [OneShot](../OneShot/oneshot.py) (WPS Pixie Dust / online bruteforce).
-It mirrors the original logic and builds into a single static binary.
+Builds into a single static binary with a modern CLI (colors, table, attempt journal, auto mode).
 
-## Runtime dependencies (same as the original, Linux only)
+## Runtime dependencies (Linux only)
 - `wpa_supplicant` (built with `CONFIG_WPS=y`)
 - `pixiewps`
 - `iw`
@@ -11,44 +11,124 @@ It mirrors the original logic and builds into a single static binary.
 
 ## Build
 ```bash
-make build        # native → ./oneshot
-make linux        # static Linux amd64 binary
-make linux-arm    # static Linux arm64 binary
-make test         # go test ./...
-# or manually:
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o oneshot ./cmd/oneshot
+make build        # native → dist/oneshot
+make linux        # static Linux amd64 → dist/oneshot-linux-amd64
+make linux-arm    # static Linux arm64 → dist/oneshot-linux-arm64
+make openwrt      # static arm64 for OpenWrt → dist/oneshot-openwrt-arm64
+make release      # linux + linux-arm + checksums.txt
+make test
 ```
 
-`vulnwsc.txt` is embedded via `//go:embed`, so the binary is self-contained
-(no sidecar file required).
+`vulnwsc.txt` is embedded via `//go:embed` — the binary is self-contained.
+Version is baked in via `-X main.version=…` (`oneshot version`).
 
-## Usage
+## CI / Releases
+- Push / PR to `main` or `develop` → `go vet`, `go test`, build smoke.
+- Tag **without** `v` prefix → GitHub Release with `oneshot-linux-amd64`, `oneshot-linux-arm64`, `checksums.txt`.
+
 ```bash
-sudo ./oneshot -i wlan0 -K                      # Pixie Dust with network scan
-sudo ./oneshot -i wlan0 -b 00:90:4C:C1:AC:21 -K # Pixie Dust against a BSSID
-sudo ./oneshot -i wlan0 -b <mac> -B -p 1234     # online bruteforce
-sudo ./oneshot -i wlan0 --pbc                   # WPS push button
+git tag -a 0.1.1 -m "0.1.1"
+git push origin 0.1.1
 ```
 
-CLI flags match the original (`-i -b -p -K -B --pbc -d -w -F -X --vuln-list
---iface-down -l -r --mtk-wifi -v`). Both short (`-i`) and long (`--interface`)
-forms are supported.
+## Quick examples
+```bash
+# Pixie Dust with interactive scan
+sudo ./dist/oneshot -i wlan0 -K
+
+# Pixie Dust against a known BSSID
+sudo ./dist/oneshot -i wlan0 -b 00:90:4C:C1:AC:21 -K -w
+
+# Auto: Pixie → vendor/likely PINs (recommended)
+sudo ./dist/oneshot -i wlan0 -A -l -w
+
+# Auto + live list refresh (every 5s) + stable numbering
+sudo ./dist/oneshot -i wlan0 -A -l -w --watch 5 --stable-list
+# At the select prompt: Enter=refresh, number=attack, e/exit/q=quit
+# Ctrl-C once aborts current step; Ctrl-C twice forces exit
+
+# Online bruteforce (tries likely PINs first, then blind sweep)
+sudo ./dist/oneshot -i wlan0 -b <mac> -B -w
+
+# WPS push button
+sudo ./dist/oneshot -i wlan0 --pbc
+
+# OpenWrt / no color
+sudo ./dist/oneshot -i wlan0 -A --openwrt --no-color
+```
+
+## Flags
+
+### Attack modes
+| Flag | Description |
+|------|-------------|
+| `-K, --pixie-dust` | Pixie Dust attack |
+| `-A, --auto` | Auto pipeline: Pixie Dust, then OUI/MAC candidate PINs |
+| `-B, --bruteforce` | Online PIN bruteforce (likely PINs first, then `0000→9999`) |
+| `--pbc` | WPS push-button connection |
+| `-b, --bssid=<mac>` | Target BSSID (skip scan) |
+| `-p, --pin=<pin>` | Use a specific PIN |
+
+### Scan / UI
+| Flag | Description |
+|------|-------------|
+| `-i, --interface=<if>` | **Required.** Wireless interface |
+| `-l, --loop` | After an attempt, return to scan |
+| `-r, --reverse-scan` | Reverse network list order |
+| `--watch=<sec>` | Auto-refresh the network table every N seconds (`0`=off) |
+| `--stable-list` | Keep row numbers stable; append new APs at the bottom (`new`) |
+| `--no-color` | Disable colors/glyphs (also respects `NO_COLOR`) |
+| `-v, --verbose` | Verbose wpa_supplicant debug on stderr |
+
+### Persistence / extras
+| Flag | Description |
+|------|-------------|
+| `-w, --write` | Save cracked credentials to `reports/stored.txt` + `stored.csv` |
+| `-d, --delay=<n>` | Delay (seconds) between bruteforce PIN attempts |
+| `-F, --pixie-force` | Run pixiewps with `--force` (full key-space); auto also retries with `--force` if needed |
+| `-X, --show-pixie-cmd` | Always print the pixiewps command line |
+| `--vuln-list=<file>` | Custom vulnerable-device list (default: embedded) |
+| `--iface-down` | Bring the interface down on exit |
+| `--mtk-wifi` | Toggle `/dev/wmtWifi` on start/stop |
+| `--openwrt` | Minimal wpa_supplicant config for OpenWrt |
+
+## Network table `Status` column
+| Status | Meaning |
+|--------|---------|
+| *(empty)* | Not tried yet |
+| `new` | Just appeared (with `--stable-list`) |
+| `cracked` | PSK recovered (sticky) |
+| `failed` / `failed×N` / `failed M5` | Tried; optional count and last WPS M-message |
+| `weak` / `weak×N` | Associated but WPS never progressed (usually signal) |
+| `locked` | WPS locked on the AP |
+
+Selecting a target with history also prints a short journal line (result, attempts, last M, time).
+
+Weak signal (≤ −85 dBm) prints a warning before the attack; the attack still runs.
+
+## Saved data
+| Path | Contents |
+|------|----------|
+| `reports/stored.txt` / `stored.csv` | Cracked credentials (needs `-w`) |
+| `reports/attempts.csv` | Attempt journal (always; no secrets) — result, LastM |
+| `~/.OneShot/pixiewps/*.run` | Saved Pixie PIN for resume |
+| `~/.OneShot/sessions/*.run` | Bruteforce session mask |
 
 ## Project layout
 ```
-cmd/oneshot/      entrypoint: CLI, main loop, iface up/down, SIGINT
+cmd/oneshot/      CLI, main loop, iface up/down, SIGINT
 internal/
-  wps/            PIN generation (pure logic, no I/O) + tests
-  wpas/           wpa_supplicant wrapper: socket, process, event parser
-  pixie/          Pixie Dust data and pixiewps runner
-  attack/         orchestrator (companion) + single/bruteforce + state
-  scanner/        WiFiScanner based on iw
-  report/         .txt/.csv/.run persistence, known-network loading
-  ui/             input, color, truncation, SSID decoding
-embed/            go:embed static data (vulnwsc.txt)
+  wps/            PIN generation (pure logic) + tests
+  wpas/           wpa_supplicant: socket, process, event parser
+  pixie/          Pixie Dust data + pixiewps runner
+  attack/         companion, single/auto/bruteforce, watchdog
+  scanner/        iw scan, table, watch/stable list
+  report/         credentials + attempt journal
+  ui/             colors, tags, table, spinner, box
+embed/            go:embed (vulnwsc.txt)
 ```
 
-### Dependency graph (acyclic)
+### Dependency graph
 ```
 cmd/oneshot → attack, scanner, ui, embed
 attack      → wps, wpas, pixie, report, ui
