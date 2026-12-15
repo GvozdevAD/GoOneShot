@@ -8,11 +8,46 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	runewidth "github.com/mattn/go-runewidth"
 )
 
 var stdinReader = bufio.NewReader(os.Stdin)
+
+// Single process-wide line reader. PromptNetwork (and -l loops) must not each
+// spawn their own ReadLine goroutine — orphans steal subsequent keystrokes.
+var (
+	stdinLinesOnce sync.Once
+	stdinLines     chan string
+)
+
+// StdinLines returns a shared channel of stdin lines (one consumer-safe fan-in).
+// Call DrainStdin before a new interactive prompt to drop keys typed during an attack.
+func StdinLines() <-chan string {
+	stdinLinesOnce.Do(func() {
+		stdinLines = make(chan string, 16)
+		go func() {
+			for {
+				stdinLines <- ReadLine()
+			}
+		}()
+	})
+	return stdinLines
+}
+
+// DrainStdin discards any lines already queued (typed while not at a prompt).
+func DrainStdin() {
+	ch := StdinLines()
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
 
 // richOutput is true when colored/glyph output is appropriate: stdout is a
 // terminal and NO_COLOR is not set. It can be forced off via SetRich (e.g. the
@@ -39,8 +74,77 @@ func Rich() bool { return richOutput }
 // Readln prints a prompt and reads a line from stdin.
 func Readln(prompt string) string {
 	os.Stdout.WriteString(prompt)
+	return ReadLine()
+}
+
+// ReadLine reads one line from stdin with no prompt.
+func ReadLine() string {
 	line, _ := stdinReader.ReadString('\n')
 	return strings.TrimRight(line, "\r\n")
+}
+
+// ClearScreen clears the terminal when rich (TTY) output is enabled.
+func ClearScreen() {
+	if richOutput {
+		fmt.Print("\033[H\033[2J")
+	}
+}
+
+// RewriteLineAbove replaces the contents of the previous terminal line without
+// moving the cursor on the current line. Used for a live countdown above an
+// input prompt so typed characters are not erased. No-op when not a rich TTY.
+func RewriteLineAbove(text string) {
+	if !richOutput {
+		return
+	}
+	// save cursor → up one → rewrite → clear tail → restore cursor
+	fmt.Printf("\033[s\033[1A\r%s\033[K\033[u", text)
+}
+
+// Spinner is a one-line activity indicator for long waits (scan, wpa_supplicant).
+// It is a no-op when rich output is disabled so pipes/logs stay clean.
+type Spinner struct {
+	stop chan struct{}
+	done chan struct{}
+	nop  bool
+}
+
+var spinFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// StartSpinner begins an in-place activity line. Call Stop when the wait ends.
+func StartSpinner(msg string) *Spinner {
+	if !richOutput {
+		Stepf("%s…", msg)
+		return &Spinner{nop: true}
+	}
+	s := &Spinner{stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		i := 0
+		t0 := time.Now()
+		tick := time.NewTicker(80 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-s.stop:
+				fmt.Print("\r\033[K")
+				return
+			case <-tick.C:
+				fmt.Printf("\r%s %s %s %.1fs", Tag(Step), msg, spinFrames[i%len(spinFrames)], time.Since(t0).Seconds())
+				i++
+			}
+		}
+	}()
+	return s
+}
+
+// Stop ends the spinner and clears its line.
+func (s *Spinner) Stop() {
+	if s == nil || s.nop {
+		return
+	}
+	close(s.stop)
+	<-s.done
 }
 
 var ansiCodes = map[string]string{

@@ -22,18 +22,20 @@ type Process struct {
 
 // Start launches wpa_supplicant and waits for the control interface to appear.
 func Start(iface, confPath, ctrlPath string) (*Process, error) {
-	ui.Stepf("Running wpa_supplicant…")
+	spin := ui.StartSpinner("Running wpa_supplicant")
 	p := &Process{ctrlPath: ctrlPath}
 	p.cmd = exec.Command("wpa_supplicant", "-K", "-d",
 		"-Dnl80211,wext,hostapd,wired", "-i"+iface, "-c"+confPath)
 
 	pr, pw, err := os.Pipe()
 	if err != nil {
+		spin.Stop()
 		return nil, err
 	}
 	p.cmd.Stdout = pw
 	p.cmd.Stderr = pw
 	if err := p.cmd.Start(); err != nil {
+		spin.Stop()
 		pw.Close()
 		pr.Close()
 		return nil, err
@@ -48,6 +50,7 @@ func Start(iface, confPath, ctrlPath string) (*Process, error) {
 
 	for {
 		if p.exited.Load() {
+			spin.Stop()
 			return nil, fmt.Errorf("wpa_supplicant returned an error")
 		}
 		if _, err := os.Stat(ctrlPath); err == nil {
@@ -55,6 +58,7 @@ func Start(iface, confPath, ctrlPath string) (*Process, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	spin.Stop()
 	return p, nil
 }
 
