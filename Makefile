@@ -1,8 +1,10 @@
 BINARY := oneshot
 PKG := ./cmd/oneshot
 DIST := dist
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-GOFLAGS := -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
+# Prefer VERSION file; override with `make VERSION=0.1.1` or CI tag.
+VERSION ?= $(shell tr -d ' \n' < VERSION 2>/dev/null || echo dev)
+LDFLAGS_VERSION := GoOneShot/internal/version.Version=$(VERSION)
+GOFLAGS := -trimpath -ldflags "-s -w -X $(LDFLAGS_VERSION)"
 
 .PHONY: all build run test vet fmt tidy clean linux linux-arm openwrt release
 
