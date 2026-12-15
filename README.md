@@ -151,5 +151,10 @@ wpas        → ui
 wps, pixie, report, ui — leaf packages
 ```
 
+## License
+[MIT](LICENSE) — see `LICENSE` for the full text.
+
 ## Intended use
-For auditing your own networks and learning only.
+For auditing **your own** networks and for learning only. Unauthorized access to
+networks you do not own or have explicit permission to test is illegal. The
+authors are not responsible for misuse.
