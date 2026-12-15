@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"GoOneShot/internal/pixie"
+	"GoOneShot/internal/ui"
 	"GoOneShot/internal/wpas"
 	"GoOneShot/internal/wps"
 )
@@ -38,10 +40,20 @@ type Companion struct {
 
 	gen     *wps.Generator
 	lastPwr string
+
+	wdog        *time.Timer
+	wpsTimedOut atomic.Bool
 }
 
+// wpsTxTimeout bounds how long a single WPS transaction may make no progress
+// (no WPS message exchanged) before it is aborted. It guards against APs that
+// accept EAP but never start the WPS registration (external registrar
+// disabled), and against flaky links that keep re-associating — both of which
+// otherwise leave the reader blocked forever.
+const wpsTxTimeout = 45 * time.Second
+
 // New creates and initializes a Companion (starts wpa_supplicant).
-func New(iface string, saveResult, printDebug bool, bssid string) (*Companion, error) {
+func New(iface string, saveResult, printDebug, openwrt bool, bssid string) (*Companion, error) {
 	c := &Companion{
 		iface:      iface,
 		saveResult: saveResult,
@@ -59,7 +71,13 @@ func New(iface string, saveResult, printDebug bool, bssid string) (*Companion, e
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(confFile, "ctrl_interface=%s\nctrl_interface_group=root\nupdate_config=1\n", c.tempdir)
+	// OpenWrt's wpa_supplicant build rejects "update_config" and the "root"
+	// group, so emit a minimal config there.
+	if openwrt {
+		fmt.Fprintf(confFile, "ctrl_interface=%s\nctrl_interface_group=0\n", c.tempdir)
+	} else {
+		fmt.Fprintf(confFile, "ctrl_interface=%s\nctrl_interface_group=root\nupdate_config=1\n", c.tempdir)
+	}
 	c.tempconf = confFile.Name()
 	confFile.Close()
 
@@ -91,11 +109,11 @@ func New(iface string, saveResult, printDebug bool, bssid string) (*Companion, e
 func explainWpasNotOkStatus(command, respond string) string {
 	if strings.HasPrefix(command, "WPS_REG") || strings.HasPrefix(command, "WPS_PBC") {
 		if respond == "UNKNOWN COMMAND" {
-			return "[!] It looks like your wpa_supplicant is compiled without WPS protocol support. " +
+			return "It looks like your wpa_supplicant is compiled without WPS protocol support. " +
 				"Please build wpa_supplicant with WPS support (\"CONFIG_WPS=y\")"
 		}
 	}
-	return "[!] Something went wrong — check out debug log"
+	return "Something went wrong — check out debug log"
 }
 
 // wpsConnection runs one WPS transaction, reading events from wpa_supplicant.
@@ -107,23 +125,37 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 	var cmd string
 	if pbcMode {
 		if bssid != "" {
-			fmt.Printf("[*] Starting WPS push button connection to %s…\n", bssid)
+			ui.Stepf("Starting WPS push button connection to %s…", bssid)
 			cmd = "WPS_PBC " + bssid
 		} else {
-			fmt.Println("[*] Starting WPS push button connection…")
+			ui.Stepf("Starting WPS push button connection…")
 			cmd = "WPS_PBC"
 		}
 	} else {
-		fmt.Printf("[*] Trying PIN '%s'…\n", pin)
+		ui.Stepf("Trying PIN '%s'…", pin)
 		cmd = "WPS_REG " + bssid + " " + pin
 	}
 
 	r := c.client.SendReceive(cmd)
 	if !strings.Contains(r, "OK") {
 		c.status.Status = "WPS_FAIL"
-		fmt.Println(explainWpasNotOkStatus(cmd, r))
+		ui.Warnf("%s", explainWpasNotOkStatus(cmd, r))
 		return
 	}
+
+	// Watchdog: abort the transaction if it makes no WPS progress within
+	// wpsTxTimeout. The timer is reset on every real WPS step (see
+	// resetWatchdog), so a healthy exchange is never cut off, while a stuck
+	// EAP-identity loop or re-association storm is bounded instead of hanging.
+	c.wpsTimedOut.Store(false)
+	c.wdog = time.AfterFunc(wpsTxTimeout, func() {
+		c.wpsTimedOut.Store(true)
+		c.client.Send("WPS_CANCEL") // produces output so the reader unblocks
+	})
+	defer func() {
+		c.wdog.Stop()
+		c.wdog = nil
+	}()
 
 	target := strings.ToLower(bssid)
 	for {
@@ -137,7 +169,15 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 		c.applyEvent(wpas.Parse(line, c.iface, c.bssid, target, pbcMode), pixiemode)
 		if c.status.Status == "WSC_NACK" ||
 			c.status.Status == "GOT_PSK" ||
-			c.status.Status == "WPS_FAIL" {
+			c.status.Status == "WPS_FAIL" ||
+			c.status.Status == "WPS_TIMEOUT" ||
+			c.status.Status == "WPS_LOCKED" {
+			break
+		}
+		if c.wpsTimedOut.Load() {
+			c.status.Status = "WPS_TIMEOUT"
+			c.printWithIndicators("!", fmt.Sprintf(
+				"No WPS progress for %s — aborting (AP likely rejects external registrar)", wpsTxTimeout))
 			break
 		}
 	}
@@ -145,51 +185,61 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 	c.client.Send("WPS_CANCEL")
 }
 
+// resetWatchdog restarts the no-progress timer after a genuine WPS step.
+func (c *Companion) resetWatchdog() {
+	if c.wdog != nil {
+		c.wdog.Reset(wpsTxTimeout)
+	}
+}
+
 // applyEvent updates state and prints progress for an event.
 func (c *Companion) applyEvent(ev wpas.Event, pixiemode bool) {
 	switch ev.Type {
 	case wpas.EvBuildingM:
+		c.resetWatchdog()
 		c.status.LastMMsg = ev.N
 		c.printWithIndicators("*", fmt.Sprintf("Sending WPS Message M%d…", ev.N))
 	case wpas.EvReceivedM:
+		c.resetWatchdog()
 		c.status.LastMMsg = ev.N
 		c.printWithIndicators("*", fmt.Sprintf("Received WPS Message M%d", ev.N))
 		if ev.N == 5 {
-			fmt.Println("[+] The first half of the PIN is valid")
+			ui.Successf("The first half of the PIN is valid")
 		}
 	case wpas.EvWSCNack:
 		c.status.Status = "WSC_NACK"
 		c.printWithIndicators("*", "Received WSC NACK")
-		fmt.Println("[-] Error: wrong PIN code")
+		ui.Failf("Error: wrong PIN code")
 	case wpas.EvENonce:
+		c.resetWatchdog()
 		c.pixie.ENonce = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] E-Nonce: %s\n", ev.Hex)
+			ui.Pixief("E-Nonce: %s", ev.Hex)
 		}
 	case wpas.EvPKR:
 		c.pixie.PKR = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] PKR: %s\n", ev.Hex)
+			ui.Pixief("PKR: %s", ev.Hex)
 		}
 	case wpas.EvPKE:
 		c.pixie.PKE = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] PKE: %s\n", ev.Hex)
+			ui.Pixief("PKE: %s", ev.Hex)
 		}
 	case wpas.EvAuthKey:
 		c.pixie.AuthKey = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] AuthKey: %s\n", ev.Hex)
+			ui.Pixief("AuthKey: %s", ev.Hex)
 		}
 	case wpas.EvEHash1:
 		c.pixie.EHash1 = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] E-Hash1: %s\n", ev.Hex)
+			ui.Pixief("E-Hash1: %s", ev.Hex)
 		}
 	case wpas.EvEHash2:
 		c.pixie.EHash2 = ev.Hex
 		if pixiemode {
-			fmt.Printf("[P] E-Hash2: %s\n", ev.Hex)
+			ui.Pixief("E-Hash2: %s", ev.Hex)
 		}
 	case wpas.EvNetworkKey:
 		c.status.Status = "GOT_PSK"
@@ -202,8 +252,14 @@ func (c *Companion) applyEvent(ev wpas.Event, pixiemode bool) {
 	case wpas.EvWPSFail:
 		if c.status.Status != "" {
 			c.status.Status = "WPS_FAIL"
-			fmt.Println("[-] wpa_supplicant returned WPS-FAIL")
+			ui.Failf("wpa_supplicant returned WPS-FAIL")
 		}
+	case wpas.EvWPSTimeout:
+		c.status.Status = "WPS_TIMEOUT"
+		c.printWithIndicators("!", "WPS-TIMEOUT: AP did not start WPS registration (no M1) — external registrar likely disabled")
+	case wpas.EvWPSLocked:
+		c.status.Status = "WPS_LOCKED"
+		c.printWithIndicators("!", "AP has WPS locked — further PIN attempts are refused (try again later)")
 	case wpas.EvAuthenticating:
 		c.status.Status = "authenticating"
 		if ev.SSID != "" {
@@ -235,18 +291,34 @@ func (c *Companion) applyEvent(ev wpas.Event, pixiemode bool) {
 		c.lastPwr = ev.Signal
 	case wpas.EvSelectedBSS:
 		c.status.Bssid = ev.BSSID
-		fmt.Printf("[*] Selected AP: %s\n", ev.BSSID)
+		ui.Stepf("Selected AP: %s", ev.BSSID)
 	case wpas.EvSignalOther:
 		if ev.Noise != "" {
-			fmt.Printf("[i] Current signal: %s, noise: %s\n", ev.Signal, ev.Noise)
+			ui.Infof("Current signal: %s, noise: %s", ui.Signal(ev.Signal), ev.Noise)
 		} else {
-			fmt.Printf("[i] Current signal: %s\n", ev.Signal)
+			ui.Infof("Current signal: %s", ui.Signal(ev.Signal))
 		}
 	}
 }
 
+// indicatorKind maps the legacy single-char level to a semantic tag kind.
+var indicatorKind = map[string]string{
+	"*": ui.Step, "+": ui.Success, "-": ui.Fail,
+	"!": ui.Warn, "i": ui.Info, "P": ui.Pixie,
+}
+
+// printWithIndicators prints a progress line prefixed with a semantic tag and,
+// when known, the current signal level colored by strength.
 func (c *Companion) printWithIndicators(level, msg string) {
-	fmt.Printf("[%s] [%s] %s\n", level, c.lastPwr, msg)
+	kind, ok := indicatorKind[level]
+	if !ok {
+		kind = ui.Step
+	}
+	sig := ""
+	if c.lastPwr != "" && c.lastPwr != "0" {
+		sig = " (" + ui.Signal(c.lastPwr) + ")"
+	}
+	fmt.Printf("%s%s %s\n", ui.Tag(kind), sig, msg)
 }
 
 // Cleanup releases resources (process, socket, temp files).

@@ -15,7 +15,7 @@ func (c *Companion) SingleConnection(bssid, pin string, pixiemode, pbcMode, show
 	if pin == "" {
 		if pixiemode {
 			if tPin, ok := report.LoadPin(c.pixiewpsDir, bssid); ok {
-				if strings.ToLower(ui.Readln(fmt.Sprintf("[?] Use previously calculated PIN %s? [n/Y] ", tPin))) != "n" {
+				if strings.ToLower(ui.Readln(ui.Prompt(ui.Ask, fmt.Sprintf("Use previously calculated PIN %s? [n/Y] ", tPin)))) != "n" {
 					pin = tPin
 				}
 			}
@@ -46,6 +46,27 @@ func (c *Companion) SingleConnection(bssid, pin string, pixiemode, pbcMode, show
 		}
 	}
 
+	// recordOutcome logs whether this network was cracked or failed, so the
+	// scanner can show it in the networks table. We skip it for PBC (no fixed
+	// target) and when the user interrupted (that is not a real failure).
+	recordOutcome := func(ok bool) {
+		if pbcMode || bssid == "" || Interrupted() {
+			return
+		}
+		result := "failed"
+		switch {
+		case ok:
+			result = "success"
+		case c.status.Status == "WPS_LOCKED":
+			result = "locked"
+		case c.status.Status == "WPS_TIMEOUT":
+			// Associated but the WPS exchange never progressed (no M1 / stuck):
+			// usually a too-weak link or a disabled external registrar.
+			result = "weak"
+		}
+		report.RecordAttempt(c.reportsDir, bssid, c.status.Essid, result, c.status.LastMMsg)
+	}
+
 	switch {
 	case c.status.Status == "GOT_PSK":
 		c.credentialPrint(pin, c.status.WpaPsk, c.status.Essid)
@@ -55,21 +76,26 @@ func (c *Companion) SingleConnection(bssid, pin string, pixiemode, pbcMode, show
 		if !pbcMode {
 			report.RemovePin(c.pixiewpsDir, bssid)
 		}
+		recordOutcome(true)
 		return true
 	case pixiemode:
 		if c.pixie.GotAll() {
 			c.printWithIndicators("*", "Running Pixiewps…")
 			if newPin, ok := c.pixie.Run(showpixiecmd, pixieforce); ok {
+				// The recursive attempt records its own outcome.
 				return c.SingleConnection(bssid, newPin, false, false, false, false, true)
 			}
+			recordOutcome(false)
 			return false
 		}
-		fmt.Println("[!] Not enough data to run Pixie Dust attack")
+		ui.Warnf("Not enough data to run Pixie Dust attack")
+		recordOutcome(false)
 		return false
 	default:
 		if storePinOnFail {
 			report.SavePin(c.pixiewpsDir, bssid, pin)
 		}
+		recordOutcome(false)
 		return false
 	}
 }
@@ -92,7 +118,7 @@ func (c *Companion) promptWpspin(bssid string) string {
 			fmt.Println("Invalid number")
 		}
 	case len(pins) == 1:
-		fmt.Println("[i] The only probable PIN is selected:", pins[0].Name)
+		ui.Infof("The only probable PIN is selected: %s", pins[0].Name)
 		return pins[0].Pin
 	default:
 		return ""
@@ -100,7 +126,9 @@ func (c *Companion) promptWpspin(bssid string) string {
 }
 
 func (c *Companion) credentialPrint(wpsPin, wpaPsk, essid string) {
-	fmt.Printf("[+] WPS PIN: '%s'\n", wpsPin)
-	fmt.Printf("[+] WPA PSK: '%s'\n", wpaPsk)
-	fmt.Printf("[+] AP SSID: '%s'\n", essid)
+	fmt.Println(ui.Box("Credentials", []string{
+		fmt.Sprintf("WPS PIN : %s", wpsPin),
+		fmt.Sprintf("WPA PSK : %s", wpaPsk),
+		fmt.Sprintf("SSID    : %s", essid),
+	}))
 }
