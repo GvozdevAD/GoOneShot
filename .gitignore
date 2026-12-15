@@ -1,0 +1,5 @@
+/oneshot
+/oneshot-linux-amd64
+/oneshot-linux-arm64
+/reports/
+*.exe
