@@ -94,7 +94,7 @@ type matcher struct {
 func lastNet(nets *[]*Network) *Network { return (*nets)[len(*nets)-1] }
 
 var (
-	reBSS        = regexp.MustCompile(`^BSS (\S+)( )?\(on \w+\)`)
+	reBSS = regexp.MustCompile(`^BSS (\S+)\s*\(on ([^\s)]+)\)`)
 	reSSID       = regexp.MustCompile(`^SSID: (.*)`)
 	reSignal     = regexp.MustCompile(`^signal: ([+-]?([0-9]*[.])?[0-9]+) dBm`)
 	reCapability = regexp.MustCompile(`^(capability): (.+)`)

@@ -79,9 +79,8 @@ func Parse(line, iface, selfBSSID, targetBSSID string, pbcMode bool) Event {
 			e.SSID = extractSSID(line)
 		}
 		return e
-	case strings.Contains(line, "Associated with") && strings.Contains(line, iface):
-		fields := strings.Fields(line)
-		return Event{Type: EvAssociated, BSSID: strings.ToUpper(fields[len(fields)-1])}
+	case strings.Contains(line, "Associated with") && ifaceInLogLine(line, iface):
+		return Event{Type: EvAssociated, BSSID: associatedBSSID(line)}
 	case strings.Contains(line, "EAPOL: txStart"):
 		return Event{Type: EvEapolStart}
 	case strings.Contains(line, "EAP entering state IDENTITY"):
@@ -134,8 +133,50 @@ func parseWPS(line string) Event {
 	return Event{Type: EvNone}
 }
 
+// ifaceInLogLine reports whether line is about iface. wpa_supplicant prefixes
+// most driver lines with "<iface>: …". Matching requires an ifname token
+// boundary so "lan0:" does not hit inside "wlan0:".
+func ifaceInLogLine(line, iface string) bool {
+	if iface == "" {
+		return false
+	}
+	needle := iface + ":"
+	if strings.HasPrefix(line, needle) {
+		return true
+	}
+	for idx := 0; ; {
+		i := strings.Index(line[idx:], needle)
+		if i < 0 {
+			return false
+		}
+		abs := idx + i
+		if abs > 0 && (line[abs-1] == ' ' || line[abs-1] == '\t') {
+			return true
+		}
+		idx = abs + 1
+	}
+}
+
+// associatedBSSID extracts the MAC after "Associated with ".
+func associatedBSSID(line string) string {
+	const marker = "Associated with "
+	idx := strings.Index(line, marker)
+	if idx < 0 {
+		return ""
+	}
+	fields := strings.Fields(line[idx+len(marker):])
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.ToUpper(fields[0])
+}
+
 func afterKey(line, key string) string {
-	return strings.Split(strings.Split(line, key)[1], " ")[0]
+	parts := strings.SplitN(line, key, 2)
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.Split(parts[1], " ")[0]
 }
 
 func getHex(line string) string {
