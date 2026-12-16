@@ -3,10 +3,12 @@ package attack
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -43,6 +45,8 @@ type Companion struct {
 
 	wdog        *time.Timer
 	wpsTimedOut atomic.Bool
+
+	cleanupOnce sync.Once
 }
 
 // wpsTxTimeout bounds how long a single WPS transaction may make no progress
@@ -108,7 +112,8 @@ func New(iface string, saveResult, printDebug, openwrt bool, bssid string) (*Com
 
 func explainWpasNotOkStatus(command, respond string) string {
 	if strings.HasPrefix(command, "WPS_REG") || strings.HasPrefix(command, "WPS_PBC") {
-		if respond == "UNKNOWN COMMAND" {
+		trimmed := strings.TrimSpace(respond)
+		if trimmed == "UNKNOWN COMMAND" {
 			return "It looks like your wpa_supplicant is compiled without WPS protocol support. " +
 				"Please build wpa_supplicant with WPS support (\"CONFIG_WPS=y\")"
 		}
@@ -136,8 +141,17 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 		cmd = "WPS_REG " + bssid + " " + pin
 	}
 
-	r := c.client.SendReceive(cmd)
-	if !strings.Contains(r, "OK") {
+	r, err := c.client.SendReceive(cmd)
+	if err != nil {
+		c.status.Status = "WPS_FAIL"
+		if errors.Is(err, wpas.ErrCtrlTimeout) {
+			ui.Warnf("wpa_supplicant did not reply to control command within %s", wpas.CtrlReadTimeout)
+		} else {
+			ui.Warnf("wpa_supplicant control socket error: %v", err)
+		}
+		return
+	}
+	if !wpas.IsOK(r) {
 		c.status.Status = "WPS_FAIL"
 		ui.Warnf("%s", explainWpasNotOkStatus(cmd, r))
 		return
@@ -157,8 +171,33 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 		c.wdog = nil
 	}()
 
+	// Ctrl-C sets Interrupted(); poll and cancel so ReadLine unblocks instead
+	// of waiting for the full WPS/watchdog timeout.
+	stopIntr := make(chan struct{})
+	defer close(stopIntr)
+	go func() {
+		t := time.NewTicker(100 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopIntr:
+				return
+			case <-t.C:
+				if Interrupted() {
+					c.client.Send("WPS_CANCEL")
+					return
+				}
+			}
+		}
+	}()
+
 	target := strings.ToLower(bssid)
 	for {
+		if Interrupted() {
+			c.status.Status = "INTERRUPTED"
+			c.printWithIndicators("!", "Interrupted — aborting WPS transaction")
+			break
+		}
 		line, ok := c.proc.ReadLine()
 		if !ok {
 			break
@@ -172,6 +211,11 @@ func (c *Companion) wpsConnection(bssid, pin string, pixiemode, pbcMode, verbose
 			c.status.Status == "WPS_FAIL" ||
 			c.status.Status == "WPS_TIMEOUT" ||
 			c.status.Status == "WPS_LOCKED" {
+			break
+		}
+		if Interrupted() {
+			c.status.Status = "INTERRUPTED"
+			c.printWithIndicators("!", "Interrupted — aborting WPS transaction")
 			break
 		}
 		if c.wpsTimedOut.Load() {
@@ -321,15 +365,25 @@ func (c *Companion) printWithIndicators(level, msg string) {
 	fmt.Printf("%s%s %s\n", ui.Tag(kind), sig, msg)
 }
 
-// Cleanup releases resources (process, socket, temp files).
+// Cleanup releases resources (process, socket, temp files). Safe to call twice.
 func (c *Companion) Cleanup() {
-	if c.client != nil {
-		c.client.Close()
-	}
-	if c.proc != nil {
-		c.proc.Stop()
-	}
-	os.Remove(c.socketFile)
-	os.RemoveAll(c.tempdir)
-	os.Remove(c.tempconf)
+	c.cleanupOnce.Do(func() {
+		if c.client != nil {
+			c.client.Close()
+			c.client = nil
+		}
+		if c.proc != nil {
+			c.proc.Stop()
+			c.proc = nil
+		}
+		if c.socketFile != "" {
+			os.Remove(c.socketFile)
+		}
+		if c.tempdir != "" {
+			os.RemoveAll(c.tempdir)
+		}
+		if c.tempconf != "" {
+			os.Remove(c.tempconf)
+		}
+	})
 }

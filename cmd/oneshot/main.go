@@ -186,13 +186,16 @@ func main() {
 	}
 
 	// Handle Ctrl-C: first press sets the interrupt flag (abort current
-	// attempt / leave the select prompt); second press forces an immediate exit.
+	// attempt / leave the select prompt); second press runs active cleanup
+	// (stop wpa_supplicant) then exits.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT)
 	go func() {
 		for range sigCh {
 			if attack.Interrupted() {
 				fmt.Println("\nAborting…")
+				attack.SetForceExit(true)
+				attack.RunActiveCleanup()
 				os.Exit(130)
 			}
 			attack.SetInterrupted(true)
@@ -202,6 +205,9 @@ func main() {
 
 	bssid := args.bssid
 	for {
+		if attack.ForceExit() {
+			break
+		}
 		attack.SetInterrupted(false)
 
 		if args.pbc {
@@ -209,8 +215,10 @@ func main() {
 			if err != nil {
 				die(err.Error())
 			}
+			attack.SetActiveCleanup(companion.Cleanup)
 			ui.Rule()
 			companion.SingleConnection("", "", false, true, false, false, false)
+			attack.SetActiveCleanup(nil)
 			companion.Cleanup()
 		} else {
 			if bssid == "" {
@@ -244,6 +252,7 @@ func main() {
 				if err != nil {
 					die(err.Error())
 				}
+				attack.SetActiveCleanup(companion.Cleanup)
 				ui.Rule()
 				if args.bruteforce {
 					companion.SmartBruteforce(bssid, args.pin, args.delay)
@@ -253,6 +262,7 @@ func main() {
 					companion.SingleConnection(bssid, args.pin, args.pixieDust, false,
 						args.showPixie, args.pixieForce, false)
 				}
+				attack.SetActiveCleanup(nil)
 				companion.Cleanup()
 			} else if args.loop {
 				// No networks found — usually the radio is briefly busy right
@@ -265,7 +275,7 @@ func main() {
 		if !args.loop {
 			break
 		}
-		if attack.Interrupted() {
+		if attack.Interrupted() || attack.ForceExit() {
 			ui.Infof("Interrupted — exiting…")
 			break
 		}
