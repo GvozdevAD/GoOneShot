@@ -16,6 +16,7 @@ import (
 	"GoOneShot/internal/scanner"
 	"GoOneShot/internal/ui"
 	"GoOneShot/internal/version"
+	"GoOneShot/internal/wps"
 )
 
 func die(msg string) {
@@ -49,6 +50,7 @@ type options struct {
 	bssid       string
 	essid       string
 	pin         string
+	pinList     string
 	pixieDust   bool
 	pixieForce  bool
 	showPixie   bool
@@ -99,6 +101,8 @@ func parseFlags() *options {
 	fs.BoolVar(&o.write, "write", false, "Write credentials to the file on success")
 	fs.BoolVar(&o.ifaceDown, "iface-down", false, "Down network interface when the work is finished")
 	fs.StringVar(&o.vulnList, "vuln-list", "", "Use custom file with vulnerable devices list")
+	fs.StringVar(&o.pinList, "W", "", "PIN wordlist file (one PIN per line; 7-digit auto-checksummed)")
+	fs.StringVar(&o.pinList, "pinlist", "", "PIN wordlist file (one PIN per line; 7-digit auto-checksummed)")
 	fs.BoolVar(&o.loop, "l", false, "Run in a loop")
 	fs.BoolVar(&o.loop, "loop", false, "Run in a loop")
 	fs.BoolVar(&o.reverseScan, "r", false, "Reverse order of networks in the list")
@@ -142,6 +146,7 @@ Optional:
     --pbc                    Run WPS push button connection
 
 Advanced:
+    -W, --pinlist=<file>     PIN wordlist file (one PIN per line; 7-digit auto-checksummed)
     -d, --delay=<n>          Delay between pin attempts [0]
     -w, --write              Write AP credentials to the file on success
     -F, --pixie-force        Run Pixiewps with --force option (bruteforce full range)
@@ -259,6 +264,19 @@ func main() {
 				}
 				attack.SetActiveCleanup(companion.Cleanup)
 				ui.Rule()
+				if args.pinList != "" {
+					pins, warns, err := wps.LoadPinList(args.pinList)
+					if err != nil {
+						die(err.Error())
+					}
+					companion.SetPinList(pins)
+					ui.Infof("Loaded %d PIN(s) from wordlist", len(pins))
+					for _, w := range warns {
+						ui.Warnf("%s", w)
+					}
+				} else {
+					companion.SetPinList(wps.DefaultPinList())
+				}
 				if args.bruteforce {
 					companion.SmartBruteforce(bssid, args.pin, args.delay)
 				} else if args.auto {

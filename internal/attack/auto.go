@@ -74,6 +74,12 @@ func (c *Companion) tryLikelyPins(bssid string) bool {
 	return false
 }
 
+// SetPinList sets extra WPS PIN candidates (from --pinlist or embedded
+// defaults) to try before algorithmic candidates in auto / likely-PIN phases.
+func (c *Companion) SetPinList(pins []wps.SuggestedPin) {
+	c.pinList = pins
+}
+
 // autoShouldStop reports whether the auto pipeline must abort after the last
 // attempt (locked AP, no registrar / too weak link, or user interrupt). A plain
 // wrong-PIN result (WSC_NACK / WPS_FAIL) is not terminal — we move on.
@@ -100,13 +106,17 @@ func (c *Companion) autoShouldStop() bool {
 }
 
 // autoPinCandidates returns a de-duplicated, confidence-ordered list of PINs to
-// try. Uses GetSuggestedFull which includes FTE (ESSID-derived) candidates and
-// confidence levels when an ESSID is known.
+// try. Wordlist PINs (from --pinlist or embedded defaults) come first, followed
+// by FTE (ESSID-derived) candidates, OUI-matched algorithms, and remaining
+// MAC-derived candidates.
 func (c *Companion) autoPinCandidates(bssid string) []wps.SuggestedPin {
-	pins := c.gen.GetSuggestedFull(bssid, c.essid)
+	var all []wps.SuggestedPin
+	all = append(all, c.pinList...)
+	all = append(all, c.gen.GetSuggestedFull(bssid, c.essid)...)
+
 	seen := make(map[string]bool)
 	var out []wps.SuggestedPin
-	for _, p := range pins {
+	for _, p := range all {
 		if p.Pin == "" || seen[p.Pin] {
 			continue
 		}

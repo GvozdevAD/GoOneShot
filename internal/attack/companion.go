@@ -42,8 +42,9 @@ type Companion struct {
 	pixiewpsDir string
 	reportsDir  string
 
-	gen     *wps.Generator
-	lastPwr string
+	gen       *wps.Generator
+	lastPwr   string
+	pinList   []wps.SuggestedPin // extra PINs from --pinlist / embedded defaults
 
 	wdog        *time.Timer
 	wpsTimedOut atomic.Bool

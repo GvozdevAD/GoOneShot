@@ -82,6 +82,7 @@ sudo ./dist/oneshot -i wlan0 -A --openwrt --no-color
 | `--pbc` | WPS push-button connection |
 | `-b, --bssid=<mac>` | Target BSSID (skip scan) |
 | `-p, --pin=<pin>` | Use a specific PIN |
+| `-W, --pinlist=<file>` | PIN wordlist (one PIN/line; 7-digit auto-checksummed; `#` comments). Replaces embedded defaults when provided. Used in `-A` and `-B` likely-PIN phases. |
 
 ### Scan / UI
 | Flag | Description |

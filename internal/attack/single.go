@@ -102,7 +102,16 @@ func (c *Companion) SingleConnection(bssid, pin string, pixiemode, pbcMode, show
 }
 
 func (c *Companion) promptWpspin(bssid string) string {
-	pins := c.gen.GetSuggestedFull(bssid, c.essid)
+	all := append(append([]wps.SuggestedPin{}, c.pinList...), c.gen.GetSuggestedFull(bssid, c.essid)...)
+	// Dedup (pinList may overlap with algorithmic candidates).
+	seen := make(map[string]bool)
+	var pins []wps.SuggestedPin
+	for _, p := range all {
+		if p.Pin != "" && !seen[p.Pin] {
+			seen[p.Pin] = true
+			pins = append(pins, p)
+		}
+	}
 	// For the interactive prompt, show only HIGH + MED candidates.
 	// LOW-confidence (no OUI match) PINs are only useful in blind auto/bruteforce.
 	var filtered []wps.SuggestedPin
