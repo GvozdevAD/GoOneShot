@@ -47,6 +47,7 @@ func loadVulnList(path string) []string {
 type options struct {
 	iface       string
 	bssid       string
+	essid       string
 	pin         string
 	pixieDust   bool
 	pixieForce  bool
@@ -76,6 +77,8 @@ func parseFlags() *options {
 	fs.StringVar(&o.iface, "interface", "", "Name of the interface to use")
 	fs.StringVar(&o.bssid, "b", "", "BSSID of the target AP")
 	fs.StringVar(&o.bssid, "bssid", "", "BSSID of the target AP")
+	fs.StringVar(&o.essid, "e", "", "ESSID (SSID) of the target AP — enables FTE PIN + confidence boost")
+	fs.StringVar(&o.essid, "essid", "", "ESSID (SSID) of the target AP — enables FTE PIN + confidence boost")
 	fs.StringVar(&o.pin, "p", "", "Use the specified pin (arbitrary string or 4/8 digit pin)")
 	fs.StringVar(&o.pin, "pin", "", "Use the specified pin (arbitrary string or 4/8 digit pin)")
 	fs.BoolVar(&o.pixieDust, "K", false, "Run Pixie Dust attack")
@@ -131,6 +134,7 @@ Required:
 
 Optional:
     -b, --bssid=<mac>        BSSID of the target AP
+    -e, --essid=<ssid>       ESSID (SSID) of the target AP — enables FTE PIN + confidence boost
     -p, --pin=<wps pin>      Use the specified pin (arbitrary string or 4/8 digit pin)
     -K, --pixie-dust         Run Pixie Dust attack
     -A, --auto               Auto mode: Pixie Dust, then likely/default PINs
@@ -204,6 +208,7 @@ func main() {
 	}()
 
 	bssid := args.bssid
+	essid := args.essid
 	for {
 		if attack.ForceExit() {
 			break
@@ -211,7 +216,7 @@ func main() {
 		attack.SetInterrupted(false)
 
 		if args.pbc {
-			companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid)
+			companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid, "")
 			if err != nil {
 				die(err.Error())
 			}
@@ -240,7 +245,7 @@ func main() {
 					ui.Stepf("BSSID not specified (--bssid) — scanning for available networks")
 				}
 				var quit bool
-				bssid, quit = sc.PromptNetwork()
+				bssid, essid, quit = sc.PromptNetwork()
 				if quit {
 					ui.Infof("Exiting…")
 					break
@@ -248,7 +253,7 @@ func main() {
 			}
 
 			if bssid != "" {
-				companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid)
+				companion, err := attack.New(args.iface, args.write, args.verbose, args.openwrt, bssid, essid)
 				if err != nil {
 					die(err.Error())
 				}
@@ -269,6 +274,8 @@ func main() {
 				// after a previous attempt. Pause before rescanning instead of
 				// spinning and spamming errors.
 				time.Sleep(2 * time.Second)
+			} else {
+				ui.Infof("No WPS networks found — exiting.")
 			}
 		}
 

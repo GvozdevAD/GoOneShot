@@ -24,6 +24,7 @@ type Companion struct {
 	saveResult bool
 	printDebug bool
 	bssid      string
+	essid      string
 
 	tempdir    string
 	tempconf   string
@@ -35,6 +36,7 @@ type Companion struct {
 	pixie      *pixie.Data
 	status     *ConnectionStatus
 	bruteforce *BruteforceStatus
+	lockouts   int // consecutive WPS_LOCKED events (reset on non-lock result)
 
 	sessionsDir string
 	pixiewpsDir string
@@ -57,12 +59,13 @@ type Companion struct {
 const wpsTxTimeout = 45 * time.Second
 
 // New creates and initializes a Companion (starts wpa_supplicant).
-func New(iface string, saveResult, printDebug, openwrt bool, bssid string) (*Companion, error) {
+func New(iface string, saveResult, printDebug, openwrt bool, bssid, essid string) (*Companion, error) {
 	c := &Companion{
 		iface:      iface,
 		saveResult: saveResult,
 		printDebug: printDebug,
 		bssid:      bssid,
+		essid:      essid,
 		lastPwr:    "0",
 	}
 
@@ -303,7 +306,7 @@ func (c *Companion) applyEvent(ev wpas.Event, pixiemode bool) {
 		c.printWithIndicators("!", "WPS-TIMEOUT: AP did not start WPS registration (no M1) — external registrar likely disabled")
 	case wpas.EvWPSLocked:
 		c.status.Status = "WPS_LOCKED"
-		c.printWithIndicators("!", "AP has WPS locked — further PIN attempts are refused (try again later)")
+		c.printWithIndicators("!", "AP has WPS locked")
 	case wpas.EvAuthenticating:
 		c.status.Status = "authenticating"
 		if ev.SSID != "" {
@@ -387,3 +390,25 @@ func (c *Companion) Cleanup() {
 		}
 	})
 }
+
+// sleepInterruptible sleeps for d, returning true if the full duration elapsed
+// and false if interrupted (user pressed Ctrl+C or the attack was stopped).
+// Prints a short countdown every 10 s.
+func (c *Companion) sleepInterruptible(d time.Duration) bool {
+	remaining := int(d.Seconds())
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for remaining > 0 {
+		if Interrupted() {
+			return false
+		}
+		<-ticker.C
+		remaining--
+		if remaining%10 == 0 || remaining == 0 {
+			fmt.Printf("\r  %2ds…", remaining)
+		}
+	}
+	fmt.Println()
+	return true
+}
+

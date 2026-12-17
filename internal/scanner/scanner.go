@@ -141,8 +141,12 @@ func handleSecurityType(res []string, nets *[]*Network) {
 // rawScan runs `iw` once and returns WPS networks (unsorted), or nil on error/empty.
 func (s *Scanner) rawScan() []*Network {
 	spin := ui.StartSpinner("Scanning")
-	out, _ := exec.Command("iw", "dev", s.iface, "scan").CombinedOutput()
+	out, err := exec.Command("iw", "dev", s.iface, "scan").CombinedOutput()
 	spin.Stop()
+	if err != nil {
+		ui.Warnf("iw scan failed: %v (output: %s)", err, strings.TrimSpace(string(out)))
+		return nil
+	}
 
 	matchers := []matcher{
 		{reBSS, func(res []string, nets *[]*Network) {
@@ -429,16 +433,16 @@ func (s *Scanner) wasInterrupted() bool {
 // Input comes from the process-wide ui.StdinLines reader so -l loops do not
 // spawn orphan ReadLine goroutines that steal later keystrokes. Pending input
 // always wins over --watch auto-refresh.
-func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
+func (s *Scanner) PromptNetwork() (bssid, essid string, quit bool) {
 	inputCh := ui.StdinLines()
 	ui.DrainStdin()
 
 	networks, ok := s.refreshList(false)
 	if s.wasInterrupted() {
-		return "", true
+		return "", "", true
 	}
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 
 	// With --watch: countdown lives on the line ABOVE the input prompt and is
@@ -517,10 +521,10 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 
 	// applyLine handles one submitted line against the current networks list.
 	// cont=true means keep prompting; otherwise bssid/quit are the result.
-	applyLine := func(in string) (bssid string, quit, cont bool) {
+	applyLine := func(in string) (bssid, essid string, quit, cont bool) {
 		in = strings.ToLower(strings.TrimSpace(in))
 		if s.wasInterrupted() || isQuitCmd(in) {
-			return "", true, false
+			return "", "", true, false
 		}
 		if in == "" || in == "r" || in == "0" {
 			scanning = true
@@ -528,36 +532,36 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 			refreshed, ok := s.refreshList(s.watchEvery > 0)
 			scanning = false
 			if s.wasInterrupted() {
-				return "", true, false
+				return "", "", true, false
 			}
 			if ok {
 				networks = refreshed
 			}
 			afterRefresh()
-			return "", false, true
+			return "", "", false, true
 		}
-		if b := s.pick(networks, in); b != "" {
-			return b, false, false
+		if b, e := s.pick(networks, in); b != "" {
+			return b, e, false, false
 		}
 		fmt.Println("Invalid number")
 		printPromptBlock()
-		return "", false, true
+		return "", "", false, true
 	}
 
 	for {
 		if s.wasInterrupted() {
-			return "", true
+			return "", "", true
 		}
 
 		// Prefer any line the user already submitted over a watch tick.
 		select {
 		case in := <-inputCh:
-			b, q, cont := applyLine(in)
+			b, e, q, cont := applyLine(in)
 			if q {
-				return "", true
+				return "", "", true
 			}
 			if !cont {
-				return b, false
+				return b, e, false
 			}
 			resetWatchKeepPrompt()
 			continue
@@ -567,29 +571,29 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 		select {
 		case <-poll.C:
 			if s.wasInterrupted() {
-				return "", true
+				return "", "", true
 			}
 		case <-countdownC:
 			updateCountdown()
 		case in := <-inputCh:
-			b, q, cont := applyLine(in)
+			b, e, q, cont := applyLine(in)
 			if q {
-				return "", true
+				return "", "", true
 			}
 			if !cont {
-				return b, false
+				return b, e, false
 			}
 			resetWatchKeepPrompt()
 		case <-watchC:
 			// Timer and Enter can race; if a line is already queued, take it.
 			select {
 			case in := <-inputCh:
-				b, q, cont := applyLine(in)
+				b, e, q, cont := applyLine(in)
 				if q {
-					return "", true
+					return "", "", true
 				}
 				if !cont {
-					return b, false
+					return b, e, false
 				}
 				resetWatchKeepPrompt()
 				continue
@@ -616,7 +620,7 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 				if s.wasInterrupted() || isQuitCmd(in) {
 					<-done // let iw finish before we return
 					scanning = false
-					return "", true
+					return "", "", true
 				}
 				if in == "" || in == "r" || in == "0" {
 					// User asked to refresh while one is already running — wait.
@@ -626,15 +630,15 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 						networks = r.nets
 					}
 					if s.wasInterrupted() {
-						return "", true
+						return "", "", true
 					}
 					afterRefresh()
 					continue
 				}
-				if b := s.pick(networks, in); b != "" {
+				if b, e := s.pick(networks, in); b != "" {
 					<-done // release the interface before the attack starts
 					scanning = false
-					return b, false
+					return b, e, false
 				}
 				fmt.Println("Invalid number")
 				r := <-done
@@ -649,7 +653,7 @@ func (s *Scanner) PromptNetwork() (bssid string, quit bool) {
 					networks = r.nets
 				}
 				if s.wasInterrupted() {
-					return "", true
+					return "", "", true
 				}
 				afterRefresh()
 			}
@@ -675,10 +679,10 @@ func (s *Scanner) refreshList(clear bool) (networks []*Network, ok bool) {
 	return networks, true
 }
 
-func (s *Scanner) pick(networks []*Network, in string) string {
+func (s *Scanner) pick(networks []*Network, in string) (bssid, essid string) {
 	n, err := strconv.Atoi(in)
 	if err != nil || n < 1 || n > len(networks) {
-		return ""
+		return "", ""
 	}
 	sel := networks[n-1]
 	if sel.Level <= weakSignalDbm {
@@ -694,5 +698,5 @@ func (s *Scanner) pick(networks []*Network, in string) string {
 		}
 		ui.Infof("%s", detail)
 	}
-	return sel.BSSID
+	return sel.BSSID, sel.ESSID
 }

@@ -7,6 +7,7 @@ import (
 
 	"GoOneShot/internal/report"
 	"GoOneShot/internal/ui"
+	"GoOneShot/internal/wps"
 )
 
 // SingleConnection runs one connection attempt / Pixie Dust / PBC flow.
@@ -101,25 +102,41 @@ func (c *Companion) SingleConnection(bssid, pin string, pixiemode, pbcMode, show
 }
 
 func (c *Companion) promptWpspin(bssid string) string {
-	pins := c.gen.GetSuggested(bssid)
+	pins := c.gen.GetSuggestedFull(bssid, c.essid)
+	// For the interactive prompt, show only HIGH + MED candidates.
+	// LOW-confidence (no OUI match) PINs are only useful in blind auto/bruteforce.
+	var filtered []wps.SuggestedPin
+	for _, p := range pins {
+		if p.Confidence == "LOW" {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) == 0 {
+		filtered = pins
+	}
 	switch {
-	case len(pins) > 1:
+	case len(filtered) > 1:
 		fmt.Printf("PINs generated for %s:\n", bssid)
-		fmt.Printf("%-3s %-10s %s\n", "#", "PIN", "Name")
-		for i, p := range pins {
-			fmt.Printf("%-3s %-10s %s\n", fmt.Sprintf("%d)", i+1), p.Pin, p.Name)
+		fmt.Printf("%-3s %-10s %-8s %s\n", "#", "PIN", "Conf", "Name")
+		for i, p := range filtered {
+			conf := p.Confidence
+			if conf == "" {
+				conf = "MED"
+			}
+			fmt.Printf("%-3s %-10s %-8s %s\n", fmt.Sprintf("%d)", i+1), p.Pin, conf, p.Name)
 		}
 		for {
 			s := ui.Readln("Select the PIN: ")
 			n, err := strconv.Atoi(s)
-			if err == nil && n >= 1 && n <= len(pins) {
-				return pins[n-1].Pin
+			if err == nil && n >= 1 && n <= len(filtered) {
+				return filtered[n-1].Pin
 			}
 			fmt.Println("Invalid number")
 		}
-	case len(pins) == 1:
-		ui.Infof("The only probable PIN is selected: %s", pins[0].Name)
-		return pins[0].Pin
+	case len(filtered) == 1:
+		ui.Infof("The only probable PIN is selected: %s", filtered[0].Name)
+		return filtered[0].Pin
 	default:
 		return ""
 	}

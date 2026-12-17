@@ -72,12 +72,17 @@ func SetRich(v bool) { richOutput = v }
 func Rich() bool { return richOutput }
 
 // Readln prints a prompt and reads a line from stdin.
+// It reads through the shared StdinLines channel so there is a single reader
+// goroutine (avoids racing with PromptNetwork's channel consumer on the
+// underlying bufio reader).
 func Readln(prompt string) string {
 	os.Stdout.WriteString(prompt)
-	return ReadLine()
+	return <-StdinLines()
 }
 
 // ReadLine reads one line from stdin with no prompt.
+// INTERNAL: only the StdinLines goroutine calls this directly.
+// External callers must use Readln (which goes through the channel).
 func ReadLine() string {
 	line, _ := stdinReader.ReadString('\n')
 	return strings.TrimRight(line, "\r\n")
