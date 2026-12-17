@@ -26,7 +26,11 @@ func SaveCredentials(reportsDir, bssid, essid, wpsPin, wpaPsk string) {
 	csvPath := filepath.Join(reportsDir, "stored.csv")
 	dateStr := time.Now().Format("02.01.2006 15:04")
 
-	if f, err := os.OpenFile(txt, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	var writeErrs []string
+
+	if f, err := os.OpenFile(txt, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+		writeErrs = append(writeErrs, txt+": "+err.Error())
+	} else {
 		fmt.Fprintf(f, "%s\nBSSID: %s\nESSID: %s\nWPS PIN: %s\nWPA PSK: %s\n\n",
 			dateStr, bssid, essid, wpsPin, wpaPsk)
 		f.Close()
@@ -34,7 +38,9 @@ func SaveCredentials(reportsDir, bssid, essid, wpsPin, wpaPsk string) {
 
 	_, statErr := os.Stat(csvPath)
 	writeHeader := os.IsNotExist(statErr)
-	if cf, err := os.OpenFile(csvPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+	if cf, err := os.OpenFile(csvPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+		writeErrs = append(writeErrs, csvPath+": "+err.Error())
+	} else {
 		w := csv.NewWriter(cf)
 		w.Comma = ';'
 		if writeHeader {
@@ -44,7 +50,12 @@ func SaveCredentials(reportsDir, bssid, essid, wpsPin, wpaPsk string) {
 		w.Flush()
 		cf.Close()
 	}
-	ui.Infof("Credentials saved to %s, %s", txt, csvPath)
+
+	if len(writeErrs) > 0 {
+		ui.Failf("Failed to save credentials: %s", strings.Join(writeErrs, "; "))
+	} else {
+		ui.Infof("Credentials saved to %s, %s", txt, csvPath)
+	}
 }
 
 // SavePin saves a computed PIN for a BSSID.

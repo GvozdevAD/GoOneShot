@@ -87,7 +87,9 @@ func (d *Data) runOnce(showcmd, fullRange bool) (string, bool) {
 				if pin == "<empty>" {
 					pin = "''"
 				}
-				return pin, true
+				if pin != "" {
+					return pin, true
+				}
 			}
 		}
 	}
